@@ -11,6 +11,7 @@ import (
 
 	"yunion.io/x/jsonutils"
 	"yunion.io/x/log"
+	"yunion.io/x/onecloud/pkg/cloudcommon/db"
 	"yunion.io/x/onecloud/pkg/httperrors"
 	"yunion.io/x/onecloud/pkg/mcclient"
 	"yunion.io/x/onecloud/pkg/util/stringutils2"
@@ -31,6 +32,13 @@ type SNamespaceResourceBase struct {
 	SClusterResourceBase
 
 	NamespaceId string `width:"36" charset:"ascii" nullable:"false" index:"true" list:"user"`
+
+	// namespaceCache holds the namespace object prefetched by
+	// FetchClusterResourceCustomizeColumns, so that listing namespace-scoped
+	// cluster resources doesn't issue one database query per object. It's
+	// unexported, thus ignored by sqlchemy column derivation and jsonutils
+	// marshaling.
+	namespaceCache *SNamespace
 }
 
 func NewNamespaceResourceBaseManager(
@@ -120,11 +128,48 @@ func (res *SNamespaceResourceBase) GetNamespaceId() string {
 }
 
 func (res *SNamespaceResourceBase) GetNamespace() (*SNamespace, error) {
+	if res.namespaceCache != nil {
+		return res.namespaceCache, nil
+	}
 	obj, err := GetNamespaceManager().FetchById(res.NamespaceId)
 	if err != nil {
 		return nil, errors.Wrapf(err, "fetch namespace %s", res.NamespaceId)
 	}
-	return obj.(*SNamespace), nil
+	ns := obj.(*SNamespace)
+	res.namespaceCache = ns
+	return ns, nil
+}
+
+// SetNamespaceCache prefills the namespace object on the model, so that
+// subsequent GetNamespace calls (e.g. inside GetDetails) don't hit the
+// database. Used to batch namespace lookups when listing cluster resources.
+func (res *SNamespaceResourceBase) SetNamespaceCache(ns *SNamespace) {
+	res.namespaceCache = ns
+}
+
+// iNamespaceCacheModel is implemented by namespace-scoped cluster resources
+// embedding SNamespaceResourceBase, allowing a prefetched namespace to be
+// cached on the model.
+type iNamespaceCacheModel interface {
+	SetNamespaceCache(ns *SNamespace)
+}
+
+// FetchNamespacesByIds batch fetches namespaces by ids with a single database
+// query, returning a map keyed by namespace id.
+func FetchNamespacesByIds(ids []string) (map[string]*SNamespace, error) {
+	ret := make(map[string]*SNamespace)
+	if len(ids) == 0 {
+		return ret, nil
+	}
+	q := GetNamespaceManager().Query().In("id", ids)
+	objs := make([]SNamespace, 0)
+	if err := db.FetchModelObjects(GetNamespaceManager(), q, &objs); err != nil {
+		return nil, errors.Wrap(err, "FetchNamespacesByIds")
+	}
+	for i := range objs {
+		ret[objs[i].GetId()] = &objs[i]
+	}
+	return ret, nil
 }
 
 func (res *SNamespaceResourceBase) GetNamespaceName() (string, error) {

@@ -783,7 +783,7 @@ func (d *selfBuildDriver) withKubespray(k8sVersion string, extraConf *api.Cluste
 	provider := d.driver.GetProvider()
 	if utils.IsInStringArray(
 		string(provider), []string{string(api.ProviderTypeOnecloud), string(api.ProviderTypeOnecloudKvm)}) {
-		if options.Options.OfflineRegistryServiceURL != "" || options.Options.OfflineRegistryServiceURL != "" {
+		if options.Options.OfflineNginxServiceURL != "" || options.Options.OfflineRegistryServiceURL != "" {
 			useOffline = true
 		}
 	}
