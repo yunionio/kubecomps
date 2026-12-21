@@ -18,6 +18,17 @@ jobs:
       - uses: actions/setup-go@v2
         with:
           go-version: '1.18'
+      - name: generate embed files
+        shell: bash
+        run: |
+          set -o xtrace
+          cd "$HOME/work/kubecomps/kubecomps"
+          # zz_generated.blob.go (embedded helm charts) is gitignored, so it
+          # must be generated before building/testing the packages that
+          # reference the embed constants.
+          make embed-helm-pkgs
+          cd pkg/kubeserver/embed
+          go generate -mod=vendor ./...
       - name: test
         shell: bash
         run: |
@@ -25,6 +36,8 @@ jobs:
           workdir="$HOME/go/src/yunion.io/x"
           mkdir -p "$workdir"
           mv "$HOME/work/kubecomps/kubecomps" "$workdir/"
+
+          sudo apt-get install -y build-essential librados-dev
 
           export GOPATH="$HOME/go"
           export GO111MODULE=off
