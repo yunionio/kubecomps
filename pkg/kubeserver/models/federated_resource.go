@@ -100,14 +100,17 @@ func (m *SFedResourceBaseManager) FetchCustomizeColumns(
 	fields stringutils2.SSortedStrings,
 	isList bool,
 ) []interface{} {
-	baseGet := func(obj interface{}) interface{} {
-		vRows := m.SStatusDomainLevelResourceBaseManager.FetchCustomizeColumns(ctx, userCred, query, []interface{}{obj}, fields, isList)
-		return vRows[0]
+	// Resolve base columns (owner project/domain names, etc.) for all objects
+	// in one batch call, instead of one database query per object.
+	baseRows := m.SStatusDomainLevelResourceBaseManager.FetchCustomizeColumns(ctx, userCred, query, objs, fields, isList)
+	baseDetails := make([]interface{}, len(baseRows))
+	for i := range baseRows {
+		baseDetails[i] = baseRows[i]
 	}
 	ret := make([]interface{}, len(objs))
 	for idx := range objs {
 		obj := objs[idx].(IFedModel)
-		baseDetail := baseGet(obj)
+		baseDetail := baseDetails[idx]
 		out := obj.GetDetails(baseDetail, isList)
 		ret[idx] = out
 	}

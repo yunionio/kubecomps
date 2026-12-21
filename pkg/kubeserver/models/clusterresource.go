@@ -85,6 +85,12 @@ type SClusterResourceBase struct {
 	ClusterId string `width:"36" charset:"ascii" nullable:"false" index:"true" list:"user"`
 	// ResourceVersion is k8s remote object resourceVersion
 	ResourceVersion string `width:"36" charset:"ascii" nullable:"false" list:"user"`
+
+	// clusterCache holds the cluster object prefetched by
+	// FetchClusterResourceCustomizeColumns, so that listing cluster resources
+	// doesn't issue one database query per object. It's unexported, thus
+	// ignored by sqlchemy column derivation and jsonutils marshaling.
+	clusterCache *SCluster
 }
 
 type IClusterModelManager interface {
@@ -397,7 +403,28 @@ func (m *SClusterResourceBaseManager) FilterByUniqValues(q *sqlchemy.SQuery, val
 }
 
 func (res *SClusterResourceBase) GetCluster() (*SCluster, error) {
-	return GetClusterById(res.ClusterId)
+	if res.clusterCache != nil {
+		return res.clusterCache, nil
+	}
+	cls, err := GetClusterById(res.ClusterId)
+	if err != nil {
+		return nil, err
+	}
+	res.clusterCache = cls
+	return cls, nil
+}
+
+// SetClusterCache prefills the cluster object on the model, so that
+// subsequent GetCluster calls (e.g. inside GetDetails) don't hit the
+// database. Used to batch cluster lookups when listing cluster resources.
+func (res *SClusterResourceBase) SetClusterCache(cls *SCluster) {
+	res.clusterCache = cls
+}
+
+// iClusterCacheModel is implemented by cluster resources embedding
+// SClusterResourceBase, allowing a prefetched cluster to be cached on the model.
+type iClusterCacheModel interface {
+	SetClusterCache(cls *SCluster)
 }
 
 func GetClusterById(id string) (*SCluster, error) {
@@ -406,6 +433,24 @@ func GetClusterById(id string) (*SCluster, error) {
 		return nil, errors.Wrapf(err, "fetch cluster %s", id)
 	}
 	return obj.(*SCluster), nil
+}
+
+// FetchClustersByIds batch fetches clusters by ids with a single database
+// query, returning a map keyed by cluster id.
+func FetchClustersByIds(ids []string) (map[string]*SCluster, error) {
+	ret := make(map[string]*SCluster)
+	if len(ids) == 0 {
+		return ret, nil
+	}
+	q := ClusterManager.Query().In("id", ids)
+	objs := make([]SCluster, 0)
+	if err := db.FetchModelObjects(ClusterManager, q, &objs); err != nil {
+		return nil, errors.Wrap(err, "FetchClustersByIds")
+	}
+	for i := range objs {
+		ret[objs[i].GetId()] = &objs[i]
+	}
+	return ret, nil
 }
 
 func (res *SClusterResourceBase) SetCluster(userCred mcclient.TokenCredential, cls *SCluster) {
@@ -765,8 +810,15 @@ func (m *SClusterResourceBaseManager) ListItemFilter(ctx context.Context, q *sql
 	return q, nil
 }
 
+// FetchClusterResourceCustomizeColumns enriches each cluster resource object
+// with cluster/namespace info and k8s object details. The base columns of all
+// objects are expected to be resolved in one batch call by the caller (see
+// SClusterResourceBaseManager.FetchCustomizeColumns), and the clusters and
+// namespaces referenced by objs are batch fetched here, so that the per-object
+// GetCluster/GetNamespace calls inside the loop (and inside GetDetails) don't
+// issue one database query per object.
 func FetchClusterResourceCustomizeColumns(
-	baseGet func(obj interface{}) interface{},
+	baseDetails []interface{},
 	ctx context.Context,
 	userCred mcclient.TokenCredential,
 	query jsonutils.JSONObject,
@@ -774,11 +826,49 @@ func FetchClusterResourceCustomizeColumns(
 	fields stringutils2.SSortedStrings,
 	isList bool,
 ) []interface{} {
+	clusterIds := stringutils2.SSortedStrings{}
+	namespaceIds := stringutils2.SSortedStrings{}
+	for idx := range objs {
+		obj := objs[idx].(IClusterModel)
+		if clusterId := obj.GetClusterId(); len(clusterId) > 0 {
+			clusterIds = stringutils2.Append(clusterIds, clusterId)
+		}
+		if nsModel, ok := obj.(INamespaceModel); ok {
+			if nsId := nsModel.GetNamespaceId(); len(nsId) > 0 {
+				namespaceIds = stringutils2.Append(namespaceIds, nsId)
+			}
+		}
+	}
+	clusters, err := FetchClustersByIds(clusterIds)
+	if err != nil {
+		log.Errorf("Fetch clusters by ids error: %v", err)
+		clusters = nil
+	}
+	namespaces, err := FetchNamespacesByIds(namespaceIds)
+	if err != nil {
+		log.Errorf("Fetch namespaces by ids error: %v", err)
+		namespaces = nil
+	}
+
 	ret := make([]interface{}, len(objs))
 	for idx := range objs {
 		obj := objs[idx].(IClusterModel)
 		k8sResInfo := obj.GetClusterModelManager().GetK8sResourceInfo()
-		baseDetail := baseGet(obj)
+		baseDetail := baseDetails[idx]
+		// prefill the prefetched cluster/namespace objects into the model,
+		// so that GetCluster/GetNamespace hit the cache instead of the database
+		if cls, ok := clusters[obj.GetClusterId()]; ok {
+			if cacheObj, ok := obj.(iClusterCacheModel); ok {
+				cacheObj.SetClusterCache(cls)
+			}
+		}
+		if nsModel, ok := obj.(INamespaceModel); ok {
+			if ns, ok := namespaces[nsModel.GetNamespaceId()]; ok {
+				if cacheObj, ok := obj.(iNamespaceCacheModel); ok {
+					cacheObj.SetNamespaceCache(ns)
+				}
+			}
+		}
 		var k8sObj runtime.Object
 		var err error
 		if k8sResInfo.Object != nil {
@@ -853,11 +943,14 @@ func (m *SClusterResourceBaseManager) FetchCustomizeColumns(
 	fields stringutils2.SSortedStrings,
 	isList bool,
 ) []interface{} {
-	baseGet := func(obj interface{}) interface{} {
-		vRows := m.SStatusDomainLevelResourceBaseManager.FetchCustomizeColumns(ctx, userCred, query, []interface{}{obj}, fields, isList)
-		return vRows[0]
+	// Resolve base columns (owner project/domain names, etc.) for all objects
+	// in one batch call, instead of one database query per object.
+	baseRows := m.SStatusDomainLevelResourceBaseManager.FetchCustomizeColumns(ctx, userCred, query, objs, fields, isList)
+	baseDetails := make([]interface{}, len(baseRows))
+	for i := range baseRows {
+		baseDetails[i] = baseRows[i]
 	}
-	return FetchClusterResourceCustomizeColumns(baseGet, ctx, userCred, query, objs, fields, isList)
+	return FetchClusterResourceCustomizeColumns(baseDetails, ctx, userCred, query, objs, fields, isList)
 }
 
 func GetK8sObject(res IClusterModel) (runtime.Object, error) {
