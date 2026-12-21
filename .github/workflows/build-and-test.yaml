@@ -18,6 +18,17 @@ jobs:
       - uses: actions/setup-go@v2
         with:
           go-version: '1.24'
+      - name: generate embed files
+        shell: bash
+        run: |
+          set -o xtrace
+          cd "$HOME/work/kubecomps/kubecomps"
+          # zz_generated.blob.go (embedded helm charts) is gitignored, so it
+          # must be generated before building/testing the packages that
+          # reference the embed constants.
+          make embed-helm-pkgs
+          cd pkg/kubeserver/embed
+          go generate -mod=vendor ./...
       - name: test
         shell: bash
         run: |
