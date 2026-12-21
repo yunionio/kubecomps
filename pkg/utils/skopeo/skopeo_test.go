@@ -17,7 +17,7 @@ func Test_skopeo_getCopyCommand(t *testing.T) {
 				SrcPath:      "10.127.190.187:8083/lzx/influxdb:1.7.7-new",
 				TargetPath:   "/tmp/influxdb.tar",
 			},
-			want: "skopeo copy --src-tls-verify=false --src-username docker --src-password docker docker://10.127.190.187:8083/lzx/influxdb:1.7.7-new docker-archive:/tmp/influxdb.tar",
+			want: "/usr/bin/skopeo copy --src-tls-verify=false --src-username docker --src-password docker docker://10.127.190.187:8083/lzx/influxdb:1.7.7-new docker-archive:/tmp/influxdb.tar:10.127.190.187:8083/lzx/influxdb:1.7.7-new",
 		},
 	}
 	for _, tt := range tests {
