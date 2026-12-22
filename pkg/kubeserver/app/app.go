@@ -75,7 +75,7 @@ func Run(ctx context.Context) error {
 		controllers.Start()
 	}()
 
-	httpsAddr := net.JoinHostPort(opt.Address, strconv.Itoa(opt.HttpsPort))
+	httpsAddr := net.JoinHostPort(opt.Address, strconv.Itoa(opt.GetHttpsPort()))
 
 	if opt.RunningMode == options.RUNNING_MODE_K8S {
 		if err := models.GetClusterManager().RefreshSystemClusterKubeconfig(); err != nil {
