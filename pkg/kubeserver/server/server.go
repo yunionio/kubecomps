@@ -22,10 +22,12 @@ func Start(httpsAddr string, app *appsrv.Application) error {
 
 	opt := options.Options
 
-	tlsCertFile := opt.TlsCertFile
-	tlsPrivateKey := opt.TlsPrivateKeyFile
+	// The cloudpods common options --ssl-certfile/--ssl-keyfile take
+	// precedence over the deprecated --tls-cert-file/--tls-private-key-file.
+	tlsCertFile := opt.GetTlsCertFile()
+	tlsPrivateKey := opt.GetTlsPrivateKeyFile()
 	if tlsCertFile == "" || tlsPrivateKey == "" {
-		return fmt.Errorf("Please specify --tls-cert-file and --tls-private-key-file")
+		return fmt.Errorf("Please specify --ssl-certfile and --ssl-keyfile (or the deprecated --tls-cert-file and --tls-private-key-file)")
 	}
 
 	root := mux.NewRouter()
